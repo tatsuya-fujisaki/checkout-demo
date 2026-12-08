@@ -54,16 +54,19 @@ function goToResult(paymentId) {
   window.location.href = `/result.html?cko-payment-id=${encodeURIComponent(paymentId)}`;
 }
 
-async function startFlow() {
+let flowComponent = null;
+
+async function startFlow(customer) {
   // 1. Ask our server to create a payment session (it uses the secret key).
+  //    The name and email are sent so they reach the payment API.
   const [config, paymentSession] = await Promise.all([
     fetch('/api/config').then((r) => r.json()),
     fetch('/api/payment-sessions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ market: MARKET }),
-    }).then((r) => {
-      if (!r.ok) throw new Error('Could not create payment session');
+      body: JSON.stringify({ market: MARKET, customer }),
+    }).then(async (r) => {
+      if (!r.ok) throw new Error((await r.json()).error || 'Could not create payment session');
       return r.json();
     }),
   ]);
@@ -82,10 +85,15 @@ async function startFlow() {
       colorFormBorder: '#8C9E6E',
       borderRadius: ['6px', '6px'],
     },
+    // Part 3: pre-fill the cardholder name with the name typed above.
+    componentOptions: {
+      card: { data: { cardholderName: customer.name } },
+    },
     onReady: () => {
       document.getElementById('flow-container').classList.remove('placeholder');
     },
-    // Called for payments that finish in the page (no 3DS or redirect).
+    // Called for payments that finish in the page. Payments with a 3DS
+    // challenge come back through success_url / failure_url instead.
     onPaymentCompleted: (_component, paymentResponse) => {
       goToResult(paymentResponse.id);
     },
@@ -96,13 +104,56 @@ async function startFlow() {
   });
 
   // 3. Mount the Flow component in the page.
-  document.getElementById('flow-container').textContent = '';
-  checkout.create('flow').mount('#flow-container');
+  const container = document.getElementById('flow-container');
+  container.textContent = '';
+  flowComponent = checkout.create('flow');
+  flowComponent.mount(container);
+}
+
+// Step 1 collects the name and email; step 2 shows Flow.
+function setupDetailsForm() {
+  const form = document.getElementById('details-form');
+  const nameInput = document.getElementById('customer-name');
+  const emailInput = document.getElementById('customer-email');
+  const paymentStep = document.getElementById('payment-step');
+
+  // Keep the details if the page reloads (e.g. after a language change).
+  const saved = JSON.parse(sessionStorage.getItem('customer') || '{}');
+  nameInput.value = saved.name || '';
+  emailInput.value = saved.email || '';
+
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (!form.reportValidity()) return;
+    const customer = { name: nameInput.value.trim(), email: emailInput.value.trim() };
+    sessionStorage.setItem('customer', JSON.stringify(customer));
+
+    form.hidden = true;
+    form.previousElementSibling.hidden = true; // "Your details" heading
+    paymentStep.hidden = false;
+    document.getElementById('customer-summary').textContent = `${customer.name} · ${customer.email}`;
+    document.getElementById('payment-error').hidden = true;
+
+    startFlow(customer).catch((err) => {
+      console.error(err);
+      showError(err.message || 'Payment options could not be loaded. Please try again.');
+    });
+  });
+
+  // Going back to edit the details removes Flow; a new session is created
+  // with the new details when the customer continues again.
+  document.getElementById('edit-details').addEventListener('click', () => {
+    if (flowComponent) flowComponent.unmount();
+    flowComponent = null;
+    const container = document.getElementById('flow-container');
+    container.classList.add('placeholder');
+    container.textContent = 'Loading payment options…';
+    paymentStep.hidden = true;
+    form.hidden = false;
+    form.previousElementSibling.hidden = false;
+  });
 }
 
 setupSelectors();
+setupDetailsForm();
 loadBasket();
-startFlow().catch((err) => {
-  console.error(err);
-  showError('Payment options could not be loaded. Please refresh the page.');
-});

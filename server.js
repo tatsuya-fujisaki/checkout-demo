@@ -26,9 +26,22 @@ app.get('/api/config', (req, res) => {
   res.json({ publicKey: process.env.CKO_PUBLIC_KEY, environment: 'sandbox' });
 });
 
+// Checks the name and email the customer typed before they reach the API.
+function readCustomer(input = {}) {
+  const name = String(input.name || '').trim();
+  const email = String(input.email || '').trim();
+  if (!name || name.length > 100) return null;
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 255) return null;
+  return { name, email };
+}
+
 // Creates a payment session for the basket. The amount is calculated here,
 // not taken from the browser, so the customer cannot change it.
 app.post('/api/payment-sessions', async (req, res) => {
+  const customer = readCustomer(req.body.customer);
+  if (!customer) {
+    return res.status(400).json({ error: 'Please enter your name and a valid email address.' });
+  }
   const basket = getBasket(req.body.market);
   const reference = `ORD-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
 
@@ -41,7 +54,12 @@ app.post('/api/payment-sessions', async (req, res) => {
       payment_type: 'Regular',
       display_name: 'T Case Co.',
       billing: { address: { country: basket.market.country } },
+      // Part 3: the name and email collected on the page go to the payment.
+      customer,
       items: basket.items,
+      // Part 3: always ask for 3D Secure. attempt_n3d: false means the
+      // payment is not sent without 3DS if authentication is unavailable.
+      '3ds': { enabled: true, attempt_n3d: false, challenge_indicator: 'challenge_requested' },
       success_url: `${baseUrl(req)}/result.html`,
       failure_url: `${baseUrl(req)}/result.html`,
     });
@@ -65,6 +83,16 @@ app.get('/api/payments/:id', async (req, res) => {
       currency: payment.currency,
       reference: payment.reference,
       response_summary: payment.response_summary,
+      customer: payment.customer && {
+        name: payment.customer.name,
+        email: payment.customer.email,
+      },
+      // authentication_response "Y" means the cardholder passed 3DS.
+      three_ds: payment['3ds'] && {
+        authenticated: payment['3ds'].authentication_response === 'Y',
+        challenged: Boolean(payment['3ds'].challenged),
+        version: payment['3ds'].version,
+      },
     });
   } catch (err) {
     console.error(err.message, err.details);

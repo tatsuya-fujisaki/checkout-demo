@@ -17,9 +17,24 @@ function showDetails(payment) {
     Reference: payment.reference,
     Amount: formatAmount(payment.amount, payment.currency),
   };
-  details.innerHTML = Object.entries(rows)
-    .map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`)
-    .join('');
+  if (payment.customer) {
+    rows.Customer = payment.customer.name;
+    rows.Email = payment.customer.email;
+  }
+  if (payment.three_ds) {
+    const { authenticated, challenged, version } = payment.three_ds;
+    rows['3D Secure'] = `${authenticated ? 'Authenticated' : 'Not authenticated'}`
+      + `${challenged ? ' (challenge)' : ''}${version ? `, v${version}` : ''}`;
+  }
+  // textContent (not innerHTML) because some values were typed by the customer.
+  details.replaceChildren();
+  for (const [label, value] of Object.entries(rows)) {
+    const dt = document.createElement('dt');
+    dt.textContent = label;
+    const dd = document.createElement('dd');
+    dd.textContent = value;
+    details.append(dt, dd);
+  }
   details.hidden = false;
 }
 
