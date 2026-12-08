@@ -1,5 +1,7 @@
 # T Case Co. – Checkout.com Flow demo
 
+English | [日本語](README.ja.md)
+
 A checkout page for a merchant selling iPhone cases in Hong Kong and the Netherlands. Payments use [Checkout.com Flow](https://www.checkout.com/docs/payments/accept-payments/accept-a-payment-on-your-website) in the sandbox.
 
 Live demo: https://checkout-demo.onrender.com
