@@ -18,6 +18,19 @@
       <h1 id="result-title">Checking your payment…</h1>
       <p id="result-message"></p>
       <dl id="result-details" class="details" hidden></dl>
+      <!-- Part 3: refund part or all of a captured payment -->
+      <section id="refund-section" hidden>
+        <h2>Refund</h2>
+        <p class="qty" id="refund-available"></p>
+        <form id="refund-form" class="details-form refund-form" novalidate>
+          <label>
+            <span>Amount to refund (<span id="refund-currency"></span>)</span>
+            <input id="refund-amount" name="amount" type="text" inputmode="decimal" required>
+          </label>
+          <button type="submit" class="button">Refund</button>
+        </form>
+        <p id="refund-message" role="status" hidden></p>
+      </section>
       <section id="webhook-section" hidden>
         <h2>Webhook events</h2>
         <p class="qty">Notifications Checkout.com sent to our server for this payment.</p>

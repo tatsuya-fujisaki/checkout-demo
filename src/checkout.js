@@ -33,4 +33,14 @@ function getPayment(paymentId) {
   return ckoRequest('GET', `/payments/${encodeURIComponent(paymentId)}`);
 }
 
-module.exports = { createPaymentSession, getPayment };
+// POST /payments/{id}/refunds: returns money from a captured payment.
+// `amount` is in minor units and can be less than the total (partial refund).
+// Checkout.com answers 202: the refund is accepted and completes shortly after.
+function refundPayment(paymentId, amount, reference) {
+  return ckoRequest('POST', `/payments/${encodeURIComponent(paymentId)}/refunds`, {
+    amount,
+    reference,
+  });
+}
+
+module.exports = { createPaymentSession, getPayment, refundPayment };

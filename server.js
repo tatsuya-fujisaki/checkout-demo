@@ -2,7 +2,7 @@ const path = require('path');
 const crypto = require('crypto');
 const express = require('express');
 const { getBasket } = require('./src/catalog');
-const { createPaymentSession, getPayment } = require('./src/checkout');
+const { createPaymentSession, getPayment, refundPayment } = require('./src/checkout');
 const { receiveWebhook, eventsForPayment } = require('./src/webhooks');
 
 const app = express();
@@ -93,6 +93,8 @@ app.get('/api/payments/:id', async (req, res) => {
         name: payment.customer.name,
         email: payment.customer.email,
       },
+      total_refunded: payment.balances?.total_refunded ?? 0,
+      available_to_refund: payment.balances?.available_to_refund ?? 0,
       // authentication_response "Y" means the cardholder passed 3DS.
       three_ds: payment['3ds'] && {
         authenticated: payment['3ds'].authentication_response === 'Y',
@@ -103,6 +105,41 @@ app.get('/api/payments/:id', async (req, res) => {
   } catch (err) {
     console.error(err.message, err.details);
     res.status(err.status === 404 ? 404 : 502).json({ error: 'Could not retrieve payment' });
+  }
+});
+
+// Number of decimals for a currency: 2 for HKD and EUR, 0 for JPY.
+function currencyDecimals(currency) {
+  return new Intl.NumberFormat('en', { style: 'currency', currency })
+    .resolvedOptions().maximumFractionDigits;
+}
+
+// Part 3: refunds an amount the user types (e.g. "100.50") from a captured
+// payment. In a real shop this would be a back-office action behind a login;
+// here it is open so the demo can show it.
+app.post('/api/payments/:id/refunds', async (req, res) => {
+  try {
+    const payment = await getPayment(req.params.id);
+    const available = payment.balances?.available_to_refund ?? 0;
+    const decimals = currencyDecimals(payment.currency);
+
+    // Accept at most as many decimals as the currency has, then convert to
+    // minor units, the same way the payment amount is sent.
+    const input = String(req.body.amount ?? '').trim();
+    const pattern = decimals > 0 ? new RegExp(`^\\d+(\\.\\d{1,${decimals}})?$`) : /^\d+$/;
+    if (!pattern.test(input)) {
+      return res.status(400).json({ error: 'Please enter a valid amount.' });
+    }
+    const amount = Math.round(Number(input) * 10 ** decimals);
+    if (amount <= 0 || amount > available) {
+      return res.status(400).json({ error: 'The amount must be more than zero and no more than the amount left to refund.' });
+    }
+
+    const refund = await refundPayment(payment.id, amount, `${payment.reference}-R`);
+    res.status(202).json({ action_id: refund.action_id, amount, currency: payment.currency });
+  } catch (err) {
+    console.error(err.message, err.details);
+    res.status(502).json({ error: 'The refund could not be requested.', details: err.details });
   }
 });
 

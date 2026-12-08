@@ -2,7 +2,7 @@
 // customer here with ?cko-payment-id=pay_..., and we ask our server for the
 // real status instead of trusting the URL.
 
-const SUCCESS_STATUSES = ['Authorized', 'Captured', 'Card Verified'];
+const SUCCESS_STATUSES = ['Authorized', 'Captured', 'Card Verified', 'Partially Refunded', 'Refunded'];
 
 function show(title, message) {
   document.getElementById('result-title').textContent = title;
@@ -17,6 +17,9 @@ function showDetails(payment) {
     Reference: payment.reference,
     Amount: formatAmount(payment.amount, payment.currency),
   };
+  if (payment.total_refunded > 0) {
+    rows.Refunded = formatAmount(payment.total_refunded, payment.currency);
+  }
   if (payment.customer) {
     rows.Customer = payment.customer.name;
     rows.Email = payment.customer.email;
@@ -38,8 +41,9 @@ function showDetails(payment) {
   details.hidden = false;
 }
 
+const paymentId = new URLSearchParams(window.location.search).get('cko-payment-id');
+
 async function loadResult() {
-  const paymentId = new URLSearchParams(window.location.search).get('cko-payment-id');
   if (!paymentId) {
     show('No payment found', 'We could not find a payment to check.');
     return;
@@ -62,16 +66,69 @@ async function loadResult() {
       : 'Your payment was not completed. Please try again.');
   }
   showDetails(payment);
+  showRefund(payment);
   watchWebhooks(payment.id);
+}
+
+// Shows the refund form while some of the captured amount is left to refund.
+function showRefund(payment) {
+  const section = document.getElementById('refund-section');
+  if (!payment.available_to_refund) {
+    section.hidden = true;
+    return;
+  }
+  section.hidden = false;
+  document.getElementById('refund-currency').textContent = payment.currency;
+  document.getElementById('refund-available').textContent =
+    `You can refund up to ${formatAmount(payment.available_to_refund, payment.currency)}.`;
+}
+
+function setupRefundForm() {
+  const form = document.getElementById('refund-form');
+  const input = document.getElementById('refund-amount');
+  const message = document.getElementById('refund-message');
+  const button = form.querySelector('button');
+
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    button.disabled = true;
+    message.hidden = false;
+    message.className = '';
+    message.textContent = 'Requesting refund…';
+
+    try {
+      const res = await fetch(`/api/payments/${encodeURIComponent(paymentId)}/refunds`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ amount: input.value }),
+      });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || 'The refund could not be requested.');
+
+      message.textContent = `Refund of ${formatAmount(body.amount, body.currency)} requested.`;
+      input.value = '';
+      // The refund completes shortly after the API accepts it, so reload the
+      // payment after a few seconds to show the new status and balance.
+      setTimeout(loadResult, 4000);
+    } catch (err) {
+      message.className = 'error';
+      message.textContent = err.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
 }
 
 // Webhooks arrive a few seconds after the payment, so check every 3 seconds
 // for up to 30 seconds and list what our server has received.
+let webhookTimer = null;
+
 function watchWebhooks(paymentId) {
   const section = document.getElementById('webhook-section');
   const list = document.getElementById('webhook-events');
   section.hidden = false;
   let attempts = 0;
+  clearTimeout(webhookTimer); // restart when the page is refreshed after a refund
 
   async function refresh() {
     attempts += 1;
@@ -93,9 +150,10 @@ function watchWebhooks(paymentId) {
       li.append(type, time);
       list.append(li);
     }
-    if (attempts < 10) setTimeout(refresh, 3000);
+    if (attempts < 10) webhookTimer = setTimeout(refresh, 3000);
   }
   refresh();
 }
 
+setupRefundForm();
 loadResult();
