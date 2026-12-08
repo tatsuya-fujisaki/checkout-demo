@@ -62,6 +62,40 @@ async function loadResult() {
       : 'Your payment was not completed. Please try again.');
   }
   showDetails(payment);
+  watchWebhooks(payment.id);
+}
+
+// Webhooks arrive a few seconds after the payment, so check every 3 seconds
+// for up to 30 seconds and list what our server has received.
+function watchWebhooks(paymentId) {
+  const section = document.getElementById('webhook-section');
+  const list = document.getElementById('webhook-events');
+  section.hidden = false;
+  let attempts = 0;
+
+  async function refresh() {
+    attempts += 1;
+    const res = await fetch(`/api/payments/${encodeURIComponent(paymentId)}/events`);
+    const events = res.ok ? await res.json() : [];
+    list.replaceChildren();
+    if (events.length === 0) {
+      const li = document.createElement('li');
+      li.textContent = attempts < 10 ? 'Waiting for webhooks…' : 'No webhooks received yet.';
+      list.append(li);
+    }
+    for (const event of events) {
+      const li = document.createElement('li');
+      const type = document.createElement('span');
+      type.textContent = event.type;
+      const time = document.createElement('span');
+      time.className = 'qty';
+      time.textContent = new Date(event.created_on).toLocaleTimeString();
+      li.append(type, time);
+      list.append(li);
+    }
+    if (attempts < 10) setTimeout(refresh, 3000);
+  }
+  refresh();
 }
 
 loadResult();

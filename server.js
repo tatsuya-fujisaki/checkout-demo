@@ -3,11 +3,17 @@ const crypto = require('crypto');
 const express = require('express');
 const { getBasket } = require('./src/catalog');
 const { createPaymentSession, getPayment } = require('./src/checkout');
+const { receiveWebhook, eventsForPayment } = require('./src/webhooks');
 
 const app = express();
 // Hosts like Render put a proxy in front of the app. Trusting it makes
 // req.protocol report "https", so the success / failure URLs are correct.
 app.set('trust proxy', 1);
+
+// Webhooks need the raw body to check the signature, so this route is
+// registered before the JSON parser.
+app.post('/webhooks/checkout', express.raw({ type: '*/*', limit: '1mb' }), receiveWebhook);
+
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
@@ -98,6 +104,11 @@ app.get('/api/payments/:id', async (req, res) => {
     console.error(err.message, err.details);
     res.status(err.status === 404 ? 404 : 502).json({ error: 'Could not retrieve payment' });
   }
+});
+
+// Webhook events received for a payment, shown on the result page.
+app.get('/api/payments/:id/events', (req, res) => {
+  res.json(eventsForPayment(req.params.id));
 });
 
 const port = process.env.PORT || 3000;
