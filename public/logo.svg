@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="Store logo">
+  <rect width="100" height="100" fill="#000"/>
+  <polygon points="50,6 96,94 4,94" fill="#323416"/>
+  <rect x="28" y="58" width="44" height="9" fill="#FFFFFD"/>
+  <rect x="44" y="58" width="12" height="36" fill="#FFFFFD"/>
+</svg>
