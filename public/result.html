@@ -18,6 +18,16 @@
       <h1 id="result-title">Checking your payment…</h1>
       <p id="result-message"></p>
       <dl id="result-details" class="details" hidden></dl>
+      <!-- Manual capture: charge the card when the order ships, or cancel it -->
+      <section id="capture-section" hidden>
+        <h2>Order actions</h2>
+        <p class="qty">The amount is held on the card. Capture it when the order ships, or void it to cancel the order.</p>
+        <div class="actions">
+          <button type="button" id="capture-button" class="button">Capture (order shipped)</button>
+          <button type="button" id="void-button" class="button button-secondary">Void (cancel order)</button>
+        </div>
+        <p id="capture-message" role="status" hidden></p>
+      </section>
       <!-- Part 3: refund part or all of a captured payment -->
       <section id="refund-section" hidden>
         <h2>Refund</h2>

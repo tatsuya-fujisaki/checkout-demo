@@ -56,7 +56,11 @@ async function loadResult() {
   }
 
   const payment = await res.json();
-  if (SUCCESS_STATUSES.includes(payment.status)) {
+  if (payment.status === 'Authorized') {
+    show('Thank you for your order!', 'Your payment is authorized. Your card will be charged when the order ships.');
+  } else if (payment.status === 'Voided') {
+    show('Order cancelled', 'The payment was voided. Your card has not been charged.');
+  } else if (SUCCESS_STATUSES.includes(payment.status)) {
     show('Thank you for your order!', 'Your payment was successful.');
   } else if (payment.status === 'Pending') {
     show('Payment pending', 'Your payment is being processed. We will email you once it is confirmed.');
@@ -66,8 +70,67 @@ async function loadResult() {
       : 'Your payment was not completed. Please try again.');
   }
   showDetails(payment);
+  showCapture(payment);
   showRefund(payment);
   watchWebhooks(payment.id);
+}
+
+// Capture, void and refund finish a few seconds after the API accepts them,
+// so reload the payment a few times to show the new status and balances.
+let reloadTimers = [];
+function reloadSoon() {
+  reloadTimers.forEach(clearTimeout);
+  reloadTimers = [3000, 6000, 10000, 15000].map((ms) => setTimeout(loadResult, ms));
+}
+
+// Each money-moving action gets its own idempotency key (a random UUID). The
+// same key is sent again if the request is retried, so Checkout.com runs it
+// only once. A new key is made only after the action has been accepted.
+async function postAction(path, body, key) {
+  const res = await fetch(`/api/payments/${encodeURIComponent(paymentId)}/${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+    body: JSON.stringify(body || {}),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'The request failed.');
+  return data;
+}
+
+// Capture and void are shown only while the payment is authorized and not yet captured.
+function showCapture(payment) {
+  const section = document.getElementById('capture-section');
+  section.hidden = !(payment.available_to_capture > 0 || payment.available_to_void > 0);
+  document.getElementById('capture-button').hidden = !(payment.available_to_capture > 0);
+  document.getElementById('void-button').hidden = !(payment.available_to_void > 0);
+}
+
+function setupCaptureButtons() {
+  const message = document.getElementById('capture-message');
+  const buttons = [document.getElementById('capture-button'), document.getElementById('void-button')];
+  const keys = { captures: crypto.randomUUID(), voids: crypto.randomUUID() };
+  const labels = { captures: 'Capture', voids: 'Void' };
+
+  async function run(path) {
+    buttons.forEach((b) => { b.disabled = true; });
+    message.hidden = false;
+    message.className = '';
+    message.textContent = `Requesting ${labels[path].toLowerCase()}…`;
+    try {
+      await postAction(path, null, keys[path]);
+      keys[path] = crypto.randomUUID();
+      message.textContent = `${labels[path]} requested.`;
+      reloadSoon();
+    } catch (err) {
+      message.className = 'error';
+      message.textContent = err.message;
+    } finally {
+      buttons.forEach((b) => { b.disabled = false; });
+    }
+  }
+
+  buttons[0].addEventListener('click', () => run('captures'));
+  buttons[1].addEventListener('click', () => run('voids'));
 }
 
 // Shows the refund form while some of the captured amount is left to refund.
@@ -88,6 +151,9 @@ function setupRefundForm() {
   const input = document.getElementById('refund-amount');
   const message = document.getElementById('refund-message');
   const button = form.querySelector('button');
+  // Same key while the amount stays the same, so a retry is not a second refund.
+  let refundKey = crypto.randomUUID();
+  input.addEventListener('input', () => { refundKey = crypto.randomUUID(); });
 
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -97,19 +163,12 @@ function setupRefundForm() {
     message.textContent = 'Requesting refund…';
 
     try {
-      const res = await fetch(`/api/payments/${encodeURIComponent(paymentId)}/refunds`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ amount: input.value }),
-      });
-      const body = await res.json();
-      if (!res.ok) throw new Error(body.error || 'The refund could not be requested.');
+      const body = await postAction('refunds', { amount: input.value }, refundKey);
+      refundKey = crypto.randomUUID();
 
       message.textContent = `Refund of ${formatAmount(body.amount, body.currency)} requested.`;
       input.value = '';
-      // The refund completes shortly after the API accepts it, so reload the
-      // payment after a few seconds to show the new status and balance.
-      setTimeout(loadResult, 4000);
+      reloadSoon();
     } catch (err) {
       message.className = 'error';
       message.textContent = err.message;
@@ -155,5 +214,6 @@ function watchWebhooks(paymentId) {
   refresh();
 }
 
+setupCaptureButtons();
 setupRefundForm();
 loadResult();

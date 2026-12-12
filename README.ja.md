@@ -14,7 +14,9 @@
 - カード名義と email を決済に渡しています。
 - 画面は英語、繁体字中国語（香港）、オランダ語、日本語に切り替えられます。
 - `payment_approved`、`payment_captured`、`payment_declined`、`payment_refunded` の Webhook を受け取り、本物か検証しています。
+- **売上確定は手動です。** 決済の時点では与信（オーソリ）だけを取り、金額をカードに確保します。結果画面で、お店は発送したら capture（売上確定）し、注文をキャンセルするなら void（与信の取り消し）します。void ならカードに請求されないので、返金も必要ありません。
 - 売上確定（capture）の後は、返金できる残り金額の範囲で、任意の金額を返金できます。
+- capture、void、返金のリクエストには idempotency key を付けているため、再送されてもお金が二重に動くことはありません。
 - データベースは使っていません。Webhook のイベントはメモリに保存しています。
 
 ## 仕組み
@@ -30,9 +32,15 @@
    Apple Pay を表示  ──────────────────────────────────────────▶ （public key、iframe）
 3. 3DS 認証と決済  ◀──────────────────────────────────────────▶
 4. /result.html に戻る  ──────▶ GET /api/payments/:id ─────────▶ GET /payments/:id
-5. 返金（任意）         ──────▶ POST /api/payments/:id/refunds ─▶ POST /payments/:id/refunds
+   （ステータス：Authorized）
+5. capture か void      ──────▶ POST /api/payments/:id/captures ▶ POST /payments/:id/captures
+                                POST /api/payments/:id/voids ───▶ POST /payments/:id/voids
+6. 返金（任意）         ──────▶ POST /api/payments/:id/refunds ─▶ POST /payments/:id/refunds
+                                （どれも Cko-Idempotency-Key 付き）
                                 POST /webhooks/checkout ◀─────── Webhook（署名付き）
 ```
+
+**売上確定を手動にした理由**：物を売るお店では、発送したときに売上を確定するのが一般的です。在庫切れや注文キャンセルのときは、与信を void するだけで済みます。返金より手数料がかからず、お客さんのカードに請求が出ることもありません。
 
 **Flow を選んだ理由**：1 つの組み込みで、カードと wallet の両方を受けられます。カード入力欄は Checkout.com が提供するため、加盟店は PCI の対象範囲を小さくできます。3DS、多言語表示、どの決済手段を出すかの判定も、Flow が引き受けます。サーバーの仕事は、正しい金額で payment session を作ることだけです。
 
@@ -41,7 +49,8 @@
 - カートと金額はサーバー側で決めているので、ブラウザから価格を書き換えることはできません。
 - Webhook は 2 つの方法で確認しています。`Authorization` ヘッダーが Dashboard で設定したキーと一致すること、そして `Cko-Signature` が本文の HMAC-SHA256 と一致することです。どちらも比較にかかる時間が一定になる方法で比べています。
 - Webhook は同じイベントが複数回届くことがあるため、イベント ID で重複を除いています。
-- 返金を依頼する前に、サーバーが決済情報を取り直し、金額が `available_to_refund` 以内か確認しています。
+- 返金を依頼する前に、サーバーが決済情報を取り直し、金額が `available_to_refund` 以内か確認しています。capture と void も同じように、`available_to_capture` と `available_to_void` で確認しています。
+- ブラウザは capture、void、返金のたびにランダムなキー（UUID）を作り、再送するときも同じキーを送ります。サーバーはそれを `Cko-Idempotency-Key` として Checkout.com に渡すので、Checkout.com はリクエストを 1 回だけ実行し、同じキーの再送には最初の結果を返します。
 
 ## ファイル構成
 
@@ -49,10 +58,10 @@
 |---|---|
 | `server.js` | 画面、API、Webhook の Express ルート |
 | `src/catalog.js` | マーケットと商品。価格は最小単位で持ち、ここでカートを作る |
-| `src/checkout.js` | Checkout.com API の呼び出し（payment session 作成、決済の取得、返金） |
+| `src/checkout.js` | Checkout.com API の呼び出し（payment session 作成、決済の取得、capture、void、返金） |
 | `src/webhooks.js` | Webhook の検証と、メモリ上のイベント保存 |
 | `public/index.html`, `app.js` | カート、お客さん情報、Flow コンポーネント |
-| `public/result.html`, `result.js` | 決済結果、返金フォーム、Webhook イベント |
+| `public/result.html`, `result.js` | 決済結果、capture と void のボタン、返金フォーム、Webhook イベント |
 | `public/format.js` | 通貨ごとの金額表示（HKD と EUR は小数 2 桁、JPY は 0 桁） |
 
 ## ローカルでの起動
@@ -79,7 +88,8 @@ Webhook は公開 URL がないと届かないため、受け取れるのはデ�
 - **カード**：`4242 4242 4242 4242`、有効期限は未来の任意の日付、CVV は `100`。ほかのカードは Checkout.com の[テストカード](https://www.checkout.com/docs/developer-resources/testing/test-cards)のページにあります。
 - **3DS 認証のパスワード**：`Checkout1!`。Checkout.com の Sandbox シミュレーターが決めている値で、認証画面にヒントとして表示されます。
 - **マーケットと言語**：ヘッダーで切り替えるか、`?market=HK|NL|JP&lang=en|zh-HK|nl|ja` を URL で直接指定します。
-- **返金**：結果画面で金額（例：`98` や `50.50`）を入力します。一部を返金するとステータスは Partially Refunded、全額を返金すると Refunded になります。
+- **capture と void**：支払うと、結果画面のステータスは Authorized になります。**Capture** を押すとカードに請求され（Captured）、**Void** を押すと注文が取り消されます（Voided）。
+- **返金**：capture の後、結果画面で金額（例：`98` や `50.50`）を入力します。一部を返金するとステータスは Partially Refunded、全額を返金すると Refunded になります。
 
 すべて Sandbox で動いているため、実際のお金は動きません。
 
@@ -98,6 +108,7 @@ Webhook は公開 URL がないと届かないため、受け取れるのはデ�
 
 - **Apple Pay は実機で試していません。** ドメインは Checkout.com に登録済みです。ただ、実機で試すには Apple の Sandbox テスター用アカウントが必要で、そのためには有料の Apple Developer Program に入る必要があります。
 - **Webhook のイベントはメモリに保存しています。** そのため、サーバーが再起動すると消えます。実際のお店ではデータベースに保存し、キューで処理します。
-- **返金 API に認証がありません。** デモのために置いています。本番では、ログインが必要な管理画面で行う操作です。
+- **capture、void、返金の API に認証がありません。** デモのために置いています。本番では、ログインが必要な管理画面で行う操作です。
+- **capture は全額だけです。** API は一部の capture にも対応しています（注文の一部だけ発送する場合など）。
 - **国ごとの決済手段がありません。** オランダ向けなら iDEAL を追加するのが自然ですが、この Sandbox アカウントでは有効になっていません。
 - **Render の自動デプロイが push で動かなかった**ため、毎回手動でデプロイしました。

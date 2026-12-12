@@ -2,7 +2,7 @@ const path = require('path');
 const crypto = require('crypto');
 const express = require('express');
 const { getBasket } = require('./src/catalog');
-const { createPaymentSession, getPayment, refundPayment } = require('./src/checkout');
+const { createPaymentSession, getPayment, refundPayment, capturePayment, voidPayment } = require('./src/checkout');
 const { receiveWebhook, eventsForPayment } = require('./src/webhooks');
 
 const app = express();
@@ -66,6 +66,10 @@ app.post('/api/payment-sessions', async (req, res) => {
       // Part 3: always ask for 3D Secure. attempt_n3d: false means the
       // payment is not sent without 3DS if authentication is unavailable.
       '3ds': { enabled: true, attempt_n3d: false, challenge_indicator: 'challenge_requested' },
+      // Manual capture: the payment is only authorized (the money is held on
+      // the card). The shop captures it once the order ships, or voids it if
+      // the order is cancelled.
+      capture: false,
       success_url: `${baseUrl(req)}/result.html`,
       failure_url: `${baseUrl(req)}/result.html`,
     });
@@ -93,6 +97,8 @@ app.get('/api/payments/:id', async (req, res) => {
         name: payment.customer.name,
         email: payment.customer.email,
       },
+      available_to_capture: payment.balances?.available_to_capture ?? 0,
+      available_to_void: payment.balances?.available_to_void ?? 0,
       total_refunded: payment.balances?.total_refunded ?? 0,
       available_to_refund: payment.balances?.available_to_refund ?? 0,
       // authentication_response "Y" means the cardholder passed 3DS.
@@ -114,10 +120,56 @@ function currencyDecimals(currency) {
     .resolvedOptions().maximumFractionDigits;
 }
 
+// The browser makes one key per action (a UUID) and sends it again if it
+// retries, so the same capture, void or refund is never run twice.
+function readIdempotencyKey(req) {
+  const key = String(req.get('Idempotency-Key') || '');
+  return /^[A-Za-z0-9-]{8,64}$/.test(key) ? key : null;
+}
+
+// Captures the full authorized amount, e.g. once the order has shipped.
+// Like refunds, in a real shop this belongs in a back office behind a login.
+app.post('/api/payments/:id/captures', async (req, res) => {
+  const key = readIdempotencyKey(req);
+  if (!key) return res.status(400).json({ error: 'Missing idempotency key.' });
+  try {
+    const payment = await getPayment(req.params.id);
+    if (!(payment.balances?.available_to_capture > 0)) {
+      return res.status(400).json({ error: 'This payment has nothing left to capture.' });
+    }
+    const capture = await capturePayment(payment.id, `${payment.reference}-C`, key);
+    res.status(202).json({ action_id: capture.action_id });
+  } catch (err) {
+    console.error(err.message, err.details);
+    res.status(502).json({ error: 'The capture could not be requested.', details: err.details });
+  }
+});
+
+// Voids an authorization that has not been captured, e.g. the order was
+// cancelled before shipping. The hold on the card is released: no charge,
+// so no refund is needed.
+app.post('/api/payments/:id/voids', async (req, res) => {
+  const key = readIdempotencyKey(req);
+  if (!key) return res.status(400).json({ error: 'Missing idempotency key.' });
+  try {
+    const payment = await getPayment(req.params.id);
+    if (!(payment.balances?.available_to_void > 0)) {
+      return res.status(400).json({ error: 'This payment can no longer be voided.' });
+    }
+    const voided = await voidPayment(payment.id, `${payment.reference}-V`, key);
+    res.status(202).json({ action_id: voided.action_id });
+  } catch (err) {
+    console.error(err.message, err.details);
+    res.status(502).json({ error: 'The void could not be requested.', details: err.details });
+  }
+});
+
 // Part 3: refunds an amount the user types (e.g. "100.50") from a captured
 // payment. In a real shop this would be a back-office action behind a login;
 // here it is open so the demo can show it.
 app.post('/api/payments/:id/refunds', async (req, res) => {
+  const key = readIdempotencyKey(req);
+  if (!key) return res.status(400).json({ error: 'Missing idempotency key.' });
   try {
     const payment = await getPayment(req.params.id);
     const available = payment.balances?.available_to_refund ?? 0;
@@ -135,7 +187,7 @@ app.post('/api/payments/:id/refunds', async (req, res) => {
       return res.status(400).json({ error: 'The amount must be more than zero and no more than the amount left to refund.' });
     }
 
-    const refund = await refundPayment(payment.id, amount, `${payment.reference}-R`);
+    const refund = await refundPayment(payment.id, amount, `${payment.reference}-R`, key);
     res.status(202).json({ action_id: refund.action_id, amount, currency: payment.currency });
   } catch (err) {
     console.error(err.message, err.details);

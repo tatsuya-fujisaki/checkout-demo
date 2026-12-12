@@ -157,3 +157,20 @@ h1, h2 { margin-top: 0; font-size: 1.25rem; }
   text-decoration: underline;
   cursor: pointer;
 }
+
+/* Capture / void buttons on the result page */
+button.button { border: 0; cursor: pointer; font-size: 1rem; }
+button.button:disabled { opacity: 0.6; cursor: default; }
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+button.button-secondary {
+  background: transparent;
+  color: var(--dark);
+  border: 1px solid var(--olive);
+}
